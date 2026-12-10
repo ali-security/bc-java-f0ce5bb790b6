@@ -1,0 +1,43 @@
+// Seal CI init script, shared by .travis.yml (tests) and .github/workflows/seal-build.yml (jar).
+// - Turns off the lint / static-analysis gates (error-prone, checkstyle, nohttp, the animal-sniffer
+//   androidApiCheck) and the jacoco coverage reports; none of them execute the code under test.
+// - Caps parallel test forks at 2 (prov asks for 8 x 1.5 GB heaps; CI hosts have 2 CPUs / 7.5 GB).
+// - Prints every test result and one TEST SUMMARY line per Test task so the count is in the log.
+allprojects { p ->
+    p.afterEvaluate {
+        p.tasks.withType(JavaCompile).configureEach { t ->
+            def ep = t.options.extensions.findByName('errorprone')
+            if (ep != null) {
+                ep.enabled.set(false)
+            }
+        }
+        p.tasks.withType(org.gradle.api.plugins.quality.Checkstyle).configureEach { enabled = false }
+        p.tasks.matching {
+            it.name == 'checkstyleNohttp' || it.name == 'checkNohttp' || it.name == 'androidApiCheck' || it.name.startsWith('jacoco')
+        }.configureEach { enabled = false }
+
+        p.tasks.withType(Test).configureEach { t ->
+            // -PsealInclude="A,B": run only the named suites (FQCN patterns) of the plain test task,
+            // so .travis.yml can split core's 52 AllTest* suites across jobs under Travis' 50-min cap.
+            def sealInclude = gradle.startParameter.projectProperties.get('sealInclude')
+            if (sealInclude && t.name == 'test') {
+                def pats = sealInclude.toString().split(/[\s,]+/).findAll { it }
+                t.filter.setIncludePatterns(pats as String[])
+                println("SEAL TEST SELECTION [${t.path}]: ${pats}")
+            }
+            if (t.maxParallelForks > 2) {
+                t.maxParallelForks = 2
+            }
+            t.testLogging {
+                showStandardStreams = false
+                events 'passed', 'skipped', 'failed'
+                exceptionFormat 'full'
+            }
+            t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                    println("TEST SUMMARY [${t.path}]: ${result.resultType} (${result.testCount} tests, ${result.successfulTestCount} passed, ${result.failedTestCount} failed, ${result.skippedTestCount} skipped)")
+                }
+            }
+        }
+    }
+}

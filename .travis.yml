@@ -1,3 +1,38 @@
 language: java
-jdk:
-  - openjdk8
+dist: jammy
+
+# Upstream's config was only `jdk: openjdk8` with Travis' default `./gradlew assemble` / `./gradlew check`,
+# which cannot run this build: Gradle 9.1.0 needs JDK 17+ to start, and prov's java25 source set
+# (options.release = 25) needs JDK 25 - upstream's own ci/test.sh runs Gradle on openjdk_25.
+# The suite is split into jobs to stay inside Travis' 50-minute job limit; bc-test-data r1rv86 holds
+# the external test vectors the core/prov/pkix suites read (TestResourceFinder honours BC_TEST_DATA_HOME).
+env:
+  global:
+    - JDK25_HOME=$HOME/jdk-25.0.4+7
+    - BC_TEST_DATA_HOME=$TRAVIS_BUILD_DIR/../bc-test-data
+  # core's 52 AllTest* suites run single-fork and overran the 50-minute cap as one job on a 2-CPU Travis VM, so they are
+  # split over four jobs: upstream's own -PexcludeTests drops the PQC packages from the first, and the
+  # three -PsealInclude lists (ci/seal-init.gradle) together name all 27 PQC suites.
+  jobs:
+    - SEAL_GRADLE_TASKS=":core:test -PexcludeTests=org.bouncycastle.pqc.*" SEAL_MODULES="core"
+    - SEAL_GRADLE_TASKS=":core:test -PsealInclude=org.bouncycastle.pqc.crypto.test.AllTests,org.bouncycastle.pqc.crypto.faest.AllTests,org.bouncycastle.pqc.crypto.hqc.AllTests,org.bouncycastle.pqc.crypto.lms.AllTests,org.bouncycastle.pqc.crypto.mayo.AllTests,org.bouncycastle.pqc.math.ntru.AllTests,org.bouncycastle.pqc.math.ntru.test.AllTests,org.bouncycastle.pqc.crypto.test.AllTestsCMCE,org.bouncycastle.pqc.crypto.test.AllTestsHawk,org.bouncycastle.pqc.crypto.test.AllTestsXMSS,org.bouncycastle.pqc.crypto.test.AllTestsXMSSMT" SEAL_MODULES="core"
+    - SEAL_GRADLE_TASKS=":core:test -PsealInclude=org.bouncycastle.pqc.crypto.test.AllTestsFaest,org.bouncycastle.pqc.crypto.test.AllTestsMQOM*,org.bouncycastle.pqc.crypto.test.AllTestsQRUOV*" SEAL_MODULES="core"
+    - SEAL_GRADLE_TASKS=":core:test -PsealInclude=org.bouncycastle.pqc.crypto.test.AllTestsSLHDSA*,org.bouncycastle.pqc.crypto.test.AllTestsSQIsign*,org.bouncycastle.pqc.crypto.test.AllTestsSnova*" SEAL_MODULES="core"
+    - SEAL_GRADLE_TASKS=":prov:jar :prov:test" SEAL_MODULES="prov"
+    - SEAL_GRADLE_TASKS=":util:test :pkix:test" SEAL_MODULES="util pkix"
+
+before_install:
+  - curl -fsSL --retry 3 https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.4%2B7/OpenJDK25U-jdk_x64_linux_hotspot_25.0.4_7.tar.gz | tar xz -C $HOME
+  - mkdir -p $BC_TEST_DATA_HOME
+  - curl -fsSL --retry 3 https://codeload.github.com/bcgit/bc-test-data/tar.gz/refs/tags/r1rv86 | tar xz -C $BC_TEST_DATA_HOME --strip-components=1
+  - export JAVA_HOME=$JDK25_HOME
+  - export PATH=$JAVA_HOME/bin:$PATH
+  - export JAVA_TOOL_OPTIONS=-Dfile.encoding=UTF8
+  - java -version
+
+install: true
+
+script:
+  - (while sleep 300; do echo "keepalive $(date -u +%H:%M:%S)"; done) &
+  - bash -c 'set -o pipefail; ./gradlew --no-daemon --console=plain -s --init-script ci/seal-init.gradle $SEAL_GRADLE_TASKS 2>&1 | tee $HOME/seal-gradle.log'
+  - sh ci/seal-test-report.sh $SEAL_MODULES
